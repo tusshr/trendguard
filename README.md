@@ -24,4 +24,6 @@ Needs Docker, about 1 GB of free memory and 4 GB of disk, on an x86 machine. Wit
 2. `docker build -t trendguard-bot -f run/Dockerfile .`, and build the web app as `trendguard-web`.
 3. Put the settings that `run/compose.yaml` asks for in `run/.env`, then `docker compose -f run/compose.yaml up -d`.
 
+The web app can change the account later, in Settings. It then wins over the one in `run/.env`.
+
 One set of containers trades one account. For another account, use another `.env` file and project name.

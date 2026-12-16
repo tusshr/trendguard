@@ -17,5 +17,6 @@ COPY --chown=mt5:mt5 bot/Core.mqh bot/Remote.mqh bot/TrendGuard.mq5 MQL5/Experts
 RUN Xvfb :99 & sleep 2; /opt/wine/bin/wine MetaEditor64.exe /portable '/compile:MQL5\Experts\TrendGuard\TrendGuard.mq5' /log:c.log; \
     iconv -f utf-16 -t utf-8 c.log | grep Result; rm c.log; /opt/wine/bin/wineserver -k; test -s MQL5/Experts/TrendGuard/TrendGuard.ex5
 COPY --chown=mt5:mt5 run/start.sh /home/mt5/
+RUN mkdir /home/mt5/account
 HEALTHCHECK --interval=30s --start-period=3m CMD find MQL5/Files/TrendGuard.status -mmin -1 | grep -q .
 CMD ["bash", "/home/mt5/start.sh"]
