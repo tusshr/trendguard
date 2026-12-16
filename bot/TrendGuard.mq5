@@ -303,17 +303,27 @@ void TryEnter(const datetime bar, const double atr)
    else Journal("SIGNAL", StringFormat("order not confirmed: %u %s; not resent", rc, trade.ResultRetcodeDescription()), true);
   }
 
+void MoveTo(const string symbol) { if(SymbolSelect(symbol, true)) { Journal("MARKET", symbol); Save(); ChartSetSymbolPeriod(0, symbol, PERIOD_H1); } }
+
 //--- main loop ------------------------------------------------------------------------------------
 void Step(const bool tick)
   {
    if(InpRemote) ReadOrder();
    if(!Ready()) return;
-   if(InpRemote && !order.ok) { Note("no valid order file from the web app; open trades keep their stop", true); return; }
-   if(InpRemote && g.halted && order.reset > (long)FileGetInteger(StateFile(), FILE_MODIFY_DATE, true)) FileDelete(StateFile(), FILE_COMMON);
+   if(InpRemote)
+     {
+      string held = Held(); if(held != "" && held != _Symbol) { MoveTo(held); return; }   // a restart opens the gold chart: go back to the open trade first
+      if(!order.ok) Note("no valid order from the web app; no new trades", true);
+      if((g.halted || stateBad) && held == "" && Coherent() && order.reset > (long)FileGetInteger(StateFile(), FILE_MODIFY_DATE, true))
+        { // "Start again". The day's limit stays.
+         if(stateBad) FileDelete(StateFile(), FILE_COMMON);
+         else { g.halted = false; g.exiting = false; g.peak = AccountInfoDouble(ACCOUNT_EQUITY); breachSince = 0; Save(); Journal("RESET", "started again by the user", true); }
+        }
+     }
    if(!tester && (g.halted || stateBad) && !FileIsExist(StateFile(), FILE_COMMON)) { Journal("RESET", "state file deleted by the user; starting fresh", true); ready = false; who = ""; return; }
    ulong mine[]; bool foreign; int n = Mine(mine, foreign);
    double f[], s[], atr = 0; datetime bar = 0; bool data = InpRemote ? order.ok : Signals(f, s, atr, bar);
-   bool down = data && (InpRemote ? OpenedBefore(mine, order.closeBefore) : f[0] <= s[0] || ExitDue(mine)); bool stop = UserStop(); int working = Working(g.halted || g.exiting || down || stop, closingNow);
+   bool down = InpRemote ? OpenedBefore(mine, order.closeBefore) : data && (f[0] <= s[0] || ExitDue(mine)); bool stop = UserStop(); int working = Working(g.halted || g.exiting || down || stop, closingNow);
    // 1. Decisions already made, and protection. These never wait for history or account checks.
    if(n == 0 && working == 0 && closingNow == 0 && g.exiting) { g.exiting = false; Save(); }
    if(n > 0 && (g.halted || g.exiting || stop)) CloseAll(mine, stop ? "stopped by the user" : "drawdown halt");
@@ -344,7 +354,7 @@ void Step(const bool tick)
 // Opens the trade the web app ordered, once, if it is still fresh and inside the loss limit.
 void Follow(const bool foreign, const bool tick)
   {
-   if(order.symbol != _Symbol) { if(g.exiting || !SymbolSelect(order.symbol, true)) return; Journal("MARKET", order.symbol); Save(); ChartSetSymbolPeriod(0, order.symbol, PERIOD_H1); return; }
+   if(order.symbol != _Symbol) { if(!g.exiting) MoveTo(order.symbol); return; }
    if(order.side == 0 || order.id <= g.doneBar) return; datetime id = (datetime)order.id;
    if(order.paused) { Decide(id, "skipped: paused"); return; }
    if(foreign) { Decide(id, "skipped: someone else has a position on this symbol", true); return; }
@@ -360,9 +370,13 @@ void Follow(const bool foreign, const bool tick)
    double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP), lots = FloorToStep(order.lot, step), p = 0, margin = 0; ENUM_ORDER_TYPE type = buy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
    if(lots < SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN) - 1e-9 || lots > SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX) || MathAbs(lots - order.lot) > 1e-6) { Decide(id, "skipped: the broker does not allow this lot size", true); return; }
    if(!OrderCalcProfit(type, _Symbol, lots, px, sl, p) || -p > order.maxLoss * 1.01) { Decide(id, StringFormat("skipped: this trade risks %.2f, limit is %.2f", -p, order.maxLoss), true); return; }   // 1%: the web app prices the stop a moment earlier
+   double eq = AccountInfoDouble(ACCOUNT_EQUITY), cent = 0.005;
+   if(eq + p < g.dayBase * (1 - order.dayPct / 100) - cent) { Decide(id, "skipped: a loss would go over today's limit", true); return; }
+   if(eq + p < g.peak * (1 - order.totalPct / 100) - cent) { Decide(id, "skipped: a loss would go over the total limit", true); return; }
    if(!OrderCalcMargin(type, _Symbol, lots, px, margin) || margin > AccountInfoDouble(ACCOUNT_MARGIN_FREE) * 0.5) { Decide(id, "skipped: not enough free margin", true); return; }
    g.doneBar = order.id; g.stop = sl; g.exiting = false; if(!Save()) { Note("cannot write state file; not trading", true); return; }   // spent before it is sent: never a duplicate
-   trade.SetDeviationInPoints((ulong)MathMax(10, MathCeil(spread / SymbolInfoDouble(_Symbol, SYMBOL_POINT))));
+   double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT), room = (order.maxLoss * 1.01 / MathMax(-p, 0.01) - 1) * MathAbs(px - sl) / point;   // a worse price may not push the loss over the limit
+   trade.SetDeviationInPoints((ulong)MathMax(0, MathMin(room, MathMax(10, MathCeil(spread / point)))));
    bool ok = trade.PositionOpen(_Symbol, type, lots, px, sl, tp, "TrendGuard"); uint rc = trade.ResultRetcode();
    if(ok && (rc == TRADE_RETCODE_DONE || rc == TRADE_RETCODE_DONE_PARTIAL || rc == TRADE_RETCODE_PLACED)) Journal(buy ? "BUY_SENT" : "SELL_SENT", StringFormat("%.2f lots at %s stop %s risk %.2f of %.2f allowed (%u)", lots, DoubleToString(trade.ResultPrice(), _Digits), DoubleToString(sl, _Digits), -p, order.maxLoss, rc), true);
    else Journal("SIGNAL", StringFormat("order not confirmed: %u %s; not resent", rc, trade.ResultRetcodeDescription()), true);
@@ -405,7 +419,7 @@ int OnInit()
    hFast = iMA(_Symbol, PERIOD_H1, InpFast, 0, MODE_EMA, PRICE_CLOSE); hSlow = iMA(_Symbol, PERIOD_H1, InpSlow, 0, MODE_EMA, PRICE_CLOSE); hAtr = iATR(_Symbol, PERIOD_H1, InpAtr);
    if(hFast == INVALID_HANDLE || hSlow == INVALID_HANDLE || hAtr == INVALID_HANDLE) return INIT_FAILED;
    trade.SetExpertMagicNumber((long)MAGIC); trade.SetTypeFillingBySymbol(_Symbol); trade.LogLevel(LOG_LEVEL_ERRORS);
-   ready = false; upSince = 0; who = "";
+   ready = false; upSince = 0; who = ""; if(order.totalPct <= 0) { order.dayPct = 100; order.totalPct = 100; }   // until the first order: only the broker's stop
    if(!tester) EventSetTimer(1);
    return INIT_SUCCEEDED;
   }

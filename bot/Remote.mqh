@@ -34,13 +34,23 @@ void ReadOrder()
      }
    FileClose(f); if(!end) return;
    o.ok = o.symbol != "" && o.lot > 0 && o.lot <= 100 && o.maxLoss > 0 && o.dayPct > 0 && o.dayPct <= 100 && o.totalPct > 0 && o.totalPct <= 100 && MathAbs(o.side) <= 1 && o.profit >= 0 && (o.side == 0 || (o.stop > 0 && o.id > 0 && o.expires >= o.id));
-   order = o;
+   // An order with impossible values only stops new trades. Closing, starting again and the last good limits still count.
+   if(o.ok) order = o; else { order.ok = false; order.closeBefore = o.closeBefore; order.reset = o.reset; }
+  }
+// The symbol that has our open trade or unfinished order: this chart's own first, "" if there is none. The bot only looks after its own chart.
+string Held()
+  {
+   string other = "", s;
+   for(int i = PositionsTotal() - 1; i >= 0; i--) if(PositionGetTicket(i) != 0 && PositionGetInteger(POSITION_MAGIC) == (long)MAGIC) { s = PositionGetString(POSITION_SYMBOL); if(s == _Symbol) return s; other = s; }
+   for(int i = OrdersTotal() - 1; i >= 0; i--) if(OrderGetTicket(i) != 0 && OrderGetInteger(ORDER_MAGIC) == (long)MAGIC) { s = OrderGetString(ORDER_SYMBOL); if(s == _Symbol) return s; other = s; }
+   return other;
   }
 
 bool Write(const string name, const string text)
   {
    int f = FileOpen(name + ".tmp", FILE_WRITE | FILE_TXT | FILE_ANSI); if(f == INVALID_HANDLE) return false;
-   FileWriteString(f, text); FileClose(f); return FileMove(name + ".tmp", 0, name, FILE_REWRITE);
+   bool all = FileWriteString(f, text) >= (uint)StringLen(text); FileClose(f);   // a full disk must not replace a good file
+   return all && FileMove(name + ".tmp", 0, name, FILE_REWRITE);
   }
 // Closed candles for the web app's rules and previews, and finished trades for its reports. Written only when they change.
 void Publish()
