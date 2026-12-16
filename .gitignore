@@ -1,0 +1,6 @@
+bin/
+obj/
+run/screen.png
+research/duka/
+research/hist/
+__pycache__/
