@@ -1,0 +1,12 @@
+[Unit]
+Description=TrendGuard demo trading bot (MT5 in podman)
+StartLimitIntervalSec=0
+[Service]
+# Own service, so the container's network helper does not die with the shell that started it.
+ExecStart=/usr/bin/podman start --attach trendguard
+ExecStop=/usr/bin/podman stop -t 10 trendguard
+SuccessExitStatus=137 143
+Restart=always
+RestartSec=30
+[Install]
+WantedBy=default.target

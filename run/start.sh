@@ -1,0 +1,16 @@
+#!/bin/bash
+# Runs TrendGuard on the demo, and starts MT5 again if it ever stops.
+export PATH=$HOME/w/bin:$PATH WINEDLLOVERRIDES="mscoree=;mshtml=" DISPLAY=:99
+M="$HOME/.mt5/drive_c/Program Files/MetaTrader 5 EXNESS"; cd "$M" || exit 1
+rm -f /tmp/.X99-lock /tmp/.X11-unix/X99; Xvfb :99 -screen 0 1400x900x24 & sleep 2
+umask 077
+{ printf '[Common]\r\nLogin=%s\r\nPassword=%s\r\nServer=%s\r\nKeepPrivate=1\r\n' "${TG_LOGIN:?}" "$(cat ~/demo.pw)" "${TG_SERVER:?}"
+  printf '[Experts]\r\nAllowLiveTrading=1\r\nEnabled=1\r\nAccount=0\r\nProfile=0\r\n[StartUp]\r\nExpert=TrendGuard\\TrendGuard\r\nSymbol=XAUUSDm\r\nPeriod=H1\r\n'; } > real.ini
+while true; do
+  grep -qP "^\S+\t00000000\t" /proc/net/route || { echo "container lost its network; exiting so systemd restarts it"; exit 1; }
+  if ! pgrep -f '[t]erminal64.exe' >/dev/null; then
+    rm -f MQL5/Profiles/Charts/*/*.chr          # old charts would start a second copy
+    wine terminal64.exe /portable /config:real.ini >/tmp/term.log 2>&1 &
+  fi
+  sleep 15
+done
