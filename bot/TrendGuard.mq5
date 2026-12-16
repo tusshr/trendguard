@@ -1,6 +1,7 @@
 // TrendGuard: long-only H1 trend follower for gold. DEMO ACCOUNTS ONLY, by design and without an override.
+// With InpRemote the web app decides when to trade (see Remote.mqh); every safety check here still applies.
 // Attach to one gold chart (any timeframe; signals always use H1). Run it on ONE machine per account.
-#property version "1.35"
+#property version "2.00"
 #property strict
 #include <Trade/Trade.mqh>
 #include "Core.mqh"
@@ -15,6 +16,7 @@ input double InpMaxDDPct     = 10.0;   // Close and halt after this fall from pe
 input double InpMaxSpreadAtr = 0.10;   // Skip entry while spread is above this share of ATR
 input double InpMaxLeverage  = 2.0;    // Position value cap, multiple of equity
 input bool   InpPush         = true;   // Phone alerts (set MetaQuotes ID in the terminal)
+input bool   InpRemote       = false;  // Follow the web app's orders instead of the gold trend
 
 #define MAGIC 260115         // identifies this bot's trades; not an input, because changing it would orphan an open trade and clear a halt
 #define ENTRY_WINDOW 600     // seconds after the bar's first price in which an entry is still valid
@@ -34,6 +36,8 @@ ulong  upSince = 0, nextExit = 0, nextFix = 0, lagSince = 0, nextScan = 0, breac
 int    fixTries = 0, closingNow = 0; SYNC sync = WAITING;
 
 ulong Now() { return tester ? (ulong)TimeCurrent() * 1000 : GetTickCount64(); }   // the tester must obey the same delays as live trading
+
+#include "Remote.mqh"
 
 //--- reporting ------------------------------------------------------------------------------------
 string Clean(string s) { StringReplace(s, "\"", "'"); StringReplace(s, "\r", " "); StringReplace(s, "\n", " "); return s; }
@@ -55,7 +59,8 @@ void SendPush()   // the terminal allows 10 a minute; one per 7 s stays inside t
   }
 
 //--- state ----------------------------------------------------------------------------------------
-string StateFile() { return StringFormat("TrendGuard_%s_%s_%I64d.state", who, _Symbol, (long)MAGIC); }
+string Scope() { return InpRemote ? "account" : _Symbol; }      // the web app may change the market: limits then belong to the whole account
+string StateFile() { return StringFormat("TrendGuard_%s_%s_%I64d.state", who, Scope(), (long)MAGIC); }
 bool Save()
   {
    if(tester) return true;
@@ -105,7 +110,7 @@ bool Ready()
    ready = false; stateBad = false; who = Who(); Unlock();
    if(!tester)
      { // exclusive file handle in the folder shared by all terminals on this machine; the system frees it if we crash
-      hLock = FileOpen(StringFormat("TrendGuard_%s_%s.lock", who, _Symbol), FILE_WRITE | FILE_BIN | FILE_COMMON);
+      hLock = FileOpen(StringFormat("TrendGuard_%s_%s.lock", who, Scope()), FILE_WRITE | FILE_BIN | FILE_COMMON);
       if(hLock == INVALID_HANDLE) { Note("another copy is already running for this account and symbol; waiting", true); who = ""; return false; }
      }
    if(!tester && FileIsExist(StateFile(), FILE_COMMON))
@@ -180,7 +185,7 @@ int Working(const bool cancelEntries, int &closing)
    for(int i = OrdersTotal() - 1; i >= 0; i--)
      {
       ulong k = OrderGetTicket(i); if(k == 0 || OrderGetString(ORDER_SYMBOL) != _Symbol || OrderGetInteger(ORDER_MAGIC) != (long)MAGIC) continue;
-      if(OrderGetInteger(ORDER_TYPE) == ORDER_TYPE_SELL) { closing++; continue; }   // long only: a sell can only be an exit
+      if(InpRemote ? OrderGetInteger(ORDER_POSITION_ID) != 0 : OrderGetInteger(ORDER_TYPE) == ORDER_TYPE_SELL) { closing++; continue; }   // the trend is long only: a sell can only be an exit
       n++; if(cancelEntries && Now() >= nextCancel && CanTrade()) trade.OrderDelete(k);
      }
    if(n > 0 && cancelEntries && Now() >= nextCancel) nextCancel = Now() + 5000;
@@ -220,13 +225,14 @@ bool Protected(const ulong &t[])
      {
       if(!PositionSelectByTicket(t[i])) continue; double sl = PositionGetDouble(POSITION_SL);
       if(sl > 0 && g.stop <= 0) { g.stop = sl; Save(); }          // state was lost: the broker's stop is the best record
-      if(sl <= 0 || sl < g.stop - 1.5 * tick) { int n = ArraySize(weak); ArrayResize(weak, n + 1); weak[n] = t[i]; }
+      bool buy = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
+      if(sl <= 0 || (buy ? sl < g.stop - 1.5 * tick : g.stop > 0 && sl > g.stop + 1.5 * tick)) { int n = ArraySize(weak); ArrayResize(weak, n + 1); weak[n] = t[i]; }
      }
    if(ArraySize(weak) == 0) { if(fixTries > 0) { fixTries = 0; lastNote = ""; if(ArraySize(t) > 0) Journal("STOP_OK", "stop is back in place", true); } return true; }
    if(Now() < nextFix) return false; nextFix = Now() + 2000;
    if(fixTries++ < 3 && g.stop > 0 && CanTrade())
      {
-      for(int i = 0; i < ArraySize(weak); i++) trade.PositionModify(weak[i], g.stop, 0); if(trade.ResultRetcode() == TRADE_RETCODE_MARKET_CLOSED) { fixTries = 0; nextFix = Now() + 60000; }
+      for(int i = 0; i < ArraySize(weak); i++) trade.PositionModify(weak[i], g.stop, PositionSelectByTicket(weak[i]) ? PositionGetDouble(POSITION_TP) : 0); if(trade.ResultRetcode() == TRADE_RETCODE_MARKET_CLOSED) { fixTries = 0; nextFix = Now() + 60000; }
       Note("stop was missing or loosened; repairing", true); return false;
      }
    CloseAll(weak, "stop could not be restored"); return false;
@@ -300,22 +306,25 @@ void TryEnter(const datetime bar, const double atr)
 //--- main loop ------------------------------------------------------------------------------------
 void Step(const bool tick)
   {
+   if(InpRemote) ReadOrder();
    if(!Ready()) return;
+   if(InpRemote && !order.ok) { Note("no valid order file from the web app; open trades keep their stop", true); return; }
+   if(InpRemote && g.halted && order.reset > (long)FileGetInteger(StateFile(), FILE_MODIFY_DATE, true)) FileDelete(StateFile(), FILE_COMMON);
    if(!tester && (g.halted || stateBad) && !FileIsExist(StateFile(), FILE_COMMON)) { Journal("RESET", "state file deleted by the user; starting fresh", true); ready = false; who = ""; return; }
    ulong mine[]; bool foreign; int n = Mine(mine, foreign);
-   double f[], s[], atr = 0; datetime bar = 0; bool data = Signals(f, s, atr, bar);
-   bool down = data && (f[0] <= s[0] || ExitDue(mine)); bool stop = UserStop(); int working = Working(g.halted || g.exiting || down || stop, closingNow);
+   double f[], s[], atr = 0; datetime bar = 0; bool data = InpRemote ? order.ok : Signals(f, s, atr, bar);
+   bool down = data && (InpRemote ? OpenedBefore(mine, order.closeBefore) : f[0] <= s[0] || ExitDue(mine)); bool stop = UserStop(); int working = Working(g.halted || g.exiting || down || stop, closingNow);
    // 1. Decisions already made, and protection. These never wait for history or account checks.
    if(n == 0 && working == 0 && closingNow == 0 && g.exiting) { g.exiting = false; Save(); }
    if(n > 0 && (g.halted || g.exiting || stop)) CloseAll(mine, stop ? "stopped by the user" : "drawdown halt");
    bool safe = Protected(mine);
-   if(n > 0 && down) CloseAll(mine, "trend ended");
+   if(n > 0 && down) CloseAll(mine, InpRemote ? "the web app asked" : "trend ended");
    // 2. Loss limits.
    if(SyncFlows() != OK_SYNC || !Coherent()) { breachSince = 0; if(!Coherent()) Note("account figures do not add up; new trades wait"); return; }   // broker stops still protect
    double eq = AccountInfoDouble(ACCOUNT_EQUITY); long oldDay = g.day; bool wasBlocked = g.dayBlocked;
    if(Today() > oldDay) { if(!tester) Journal("DAY", StringFormat("equity %.2f, previous day %+.2f%%, below peak %.2f%%, %s", eq, -g.DayLoss(eq) * 100, MathMax(0, g.Drawdown(eq)) * 100, g.halted ? "HALTED" : stateBad ? "BLOCKED" : "running"), true); }
-   g.Mark(eq, Today(), InpDayLossPct / 100);
-   if(g.Drawdown(eq) * 100 < InpMaxDDPct || stateBad) breachSince = 0; else if(breachSince == 0) breachSince = Now();
+   g.Mark(eq, Today(), (InpRemote ? order.dayPct : InpDayLossPct) / 100);
+   if(g.Drawdown(eq) * 100 < (InpRemote ? order.totalPct : InpMaxDDPct) || stateBad) breachSince = 0; else if(breachSince == 0) breachSince = Now();
    if(!g.halted && breachSince > 0 && Now() - breachSince >= CONFIRM)
      { g.halted = true; Save(); Journal("HALT", StringFormat("equity is %.2f%% below its peak; bot stopped until the state file is deleted", g.Drawdown(eq) * 100), true); if(n > 0) CloseAll(mine, "drawdown halt"); }
    if(g.day != oldDay || g.dayBlocked != wasBlocked || g.peak > savedPeak * 1.001 || ((dirty || g.peak > savedPeak) && Now() > nextSave))
@@ -324,11 +333,39 @@ void Step(const bool tick)
    if(g.halted) { Note("halted"); return; }
    if(stop) return;
    if(!data || stateBad || !safe || breachSince > 0) return;
+   if(InpRemote) { if(n == 0 && working == 0 && closingNow == 0) Follow(foreign, tick); return; }
    if((long)bar <= g.doneBar || !CrossedUp(f[0], s[0], f[1], s[1])) return;
    if(n > 0 || working > 0 || closingNow > 0) { Decide(bar, "ignored: already in a trade"); return; }
    if(foreign) { Decide(bar, "skipped: someone else has a position on this symbol", true); return; }
    if(g.dayBlocked) { Decide(bar, "skipped: daily loss limit", true); return; }
    if(tick) TryEnter(bar, atr);                                  // only on a fresh price: if quotes freeze, so does the broker clock used for the checks
+  }
+
+// Opens the trade the web app ordered, once, if it is still fresh and inside the loss limit.
+void Follow(const bool foreign, const bool tick)
+  {
+   if(order.symbol != _Symbol) { if(g.exiting || !SymbolSelect(order.symbol, true)) return; Journal("MARKET", order.symbol); Save(); ChartSetSymbolPeriod(0, order.symbol, PERIOD_H1); return; }
+   if(order.side == 0 || order.id <= g.doneBar) return; datetime id = (datetime)order.id;
+   if(order.paused) { Decide(id, "skipped: paused"); return; }
+   if(foreign) { Decide(id, "skipped: someone else has a position on this symbol", true); return; }
+   if(g.dayBlocked) { Decide(id, "skipped: daily loss limit", true); return; }
+   if(TimeCurrent() > order.expires) { Decide(id, "skipped: too late"); return; }
+   if(!tick) return;                                             // only on a fresh price
+   if(!CanTrade()) { Note("signal waiting: trading is disabled", true); return; }
+   if(SymbolInfoInteger(_Symbol, SYMBOL_TRADE_MODE) != SYMBOL_TRADE_MODE_FULL || !Open()) { Note("signal waiting: market is closed"); return; }
+   MqlTick q; if(!SymbolInfoTick(_Symbol, q) || q.ask <= 0 || q.bid <= 0 || q.ask < q.bid || TimeCurrent() - q.time > 60) return;
+   bool buy = order.side > 0; double px = buy ? q.ask : q.bid, spread = q.ask - q.bid, dir = buy ? 1 : -1, sl = Tick(px - dir * order.stop), tp = order.profit > 0 ? Tick(px + dir * order.profit) : 0;
+   if(spread > order.stop / 2) { Note("signal waiting: spread is wide"); return; }
+   if(sl <= 0 || order.stop - spread <= SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * SymbolInfoDouble(_Symbol, SYMBOL_POINT)) { Decide(id, "skipped: stop closer than broker allows"); return; }
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP), lots = FloorToStep(order.lot, step), p = 0, margin = 0; ENUM_ORDER_TYPE type = buy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+   if(lots < SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN) - 1e-9 || lots > SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX) || MathAbs(lots - order.lot) > 1e-6) { Decide(id, "skipped: the broker does not allow this lot size", true); return; }
+   if(!OrderCalcProfit(type, _Symbol, lots, px, sl, p) || -p > order.maxLoss * 1.01) { Decide(id, StringFormat("skipped: this trade risks %.2f, limit is %.2f", -p, order.maxLoss), true); return; }   // 1%: the web app prices the stop a moment earlier
+   if(!OrderCalcMargin(type, _Symbol, lots, px, margin) || margin > AccountInfoDouble(ACCOUNT_MARGIN_FREE) * 0.5) { Decide(id, "skipped: not enough free margin", true); return; }
+   g.doneBar = order.id; g.stop = sl; g.exiting = false; if(!Save()) { Note("cannot write state file; not trading", true); return; }   // spent before it is sent: never a duplicate
+   trade.SetDeviationInPoints((ulong)MathMax(10, MathCeil(spread / SymbolInfoDouble(_Symbol, SYMBOL_POINT))));
+   bool ok = trade.PositionOpen(_Symbol, type, lots, px, sl, tp, "TrendGuard"); uint rc = trade.ResultRetcode();
+   if(ok && (rc == TRADE_RETCODE_DONE || rc == TRADE_RETCODE_DONE_PARTIAL || rc == TRADE_RETCODE_PLACED)) Journal(buy ? "BUY_SENT" : "SELL_SENT", StringFormat("%.2f lots at %s stop %s risk %.2f of %.2f allowed (%u)", lots, DoubleToString(trade.ResultPrice(), _Digits), DoubleToString(sl, _Digits), -p, order.maxLoss, rc), true);
+   else Journal("SIGNAL", StringFormat("order not confirmed: %u %s; not resent", rc, trade.ResultRetcodeDescription()), true);
   }
 
 double Need()   // equity at which the smallest lot fits the risk limit right now; 0 while unknown
@@ -345,10 +382,11 @@ void Report()
 void Status()
   {
    if(tester) return;
-   ulong t[]; bool foreign; int n = Mine(t, foreign); double lots = 0, pl = 0, from = 0, sl = 0;
-   for(int i = 0; i < n; i++) if(PositionSelectByTicket(t[i])) { lots += PositionGetDouble(POSITION_VOLUME); pl += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP); from = PositionGetDouble(POSITION_PRICE_OPEN); sl = PositionGetDouble(POSITION_SL); }
+   ulong t[]; bool foreign; int n = Mine(t, foreign); double lots = 0, pl = 0, from = 0, sl = 0, risk = 0; int side = 0;
+   for(int i = 0; i < n; i++) if(PositionSelectByTicket(t[i])) { lots += PositionGetDouble(POSITION_VOLUME); pl += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP); from = PositionGetDouble(POSITION_PRICE_OPEN); sl = PositionGetDouble(POSITION_SL); bool buy = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY; side = buy ? 1 : -1; double p = 0; if(sl > 0 && OrderCalcProfit(buy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, _Symbol, PositionGetDouble(POSITION_VOLUME), from, sl, p)) risk -= p; }
    string o = "currency=" + AccountInfoString(ACCOUNT_CURRENCY) + StringFormat("\nlogin=%I64d\nconnected=%d\ndemo=%d\nready=%d\ncantrade=%d\nhalted=%d\nbad=%d\nday=%d\nopen=%d\nforeign=%d\nstop=%d\nneed=%.0f\n", AccountInfoInteger(ACCOUNT_LOGIN), TerminalInfoInteger(TERMINAL_CONNECTED), Demo(), ready, CanTrade(), ready && g.halted, stateBad, ready && g.dayBlocked, Open(), foreign, UserStop(), Need());
    o += StringFormat("balance=%.2f\nequity=%.2f\npositions=%d\nlots=%.2f\nprofit=%.2f\nfrom=%.2f\nsl=%.2f\nprice=%.2f\nnote=%s\n", AccountInfoDouble(ACCOUNT_BALANCE), AccountInfoDouble(ACCOUNT_EQUITY), n, lots, pl, from, sl, SymbolInfoDouble(_Symbol, SYMBOL_BID), Clean(lastNote));
+   o += StringFormat("symbol=%s\nside=%d\nrisk=%.2f\ndaystart=%.2f\npeak=%.2f\ntime=%I64d\n", _Symbol, side, risk, g.dayBase, g.peak, (long)TimeGMT());
    int got = 0; double paid = 0; if(HistorySelect(0, TimeCurrent() + 86400)) for(int i = HistoryDealsTotal() - 1; i >= 0; i--)
      {
       ulong k = HistoryDealGetTicket(i); long ty = HistoryDealGetInteger(k, DEAL_TYPE); if(ty == DEAL_TYPE_BALANCE || ty == DEAL_TYPE_CREDIT || ty == DEAL_TYPE_BONUS) paid += HistoryDealGetDouble(k, DEAL_PROFIT);
@@ -377,5 +415,5 @@ void OnDeinit(const int reason)
    IndicatorRelease(hFast); IndicatorRelease(hSlow); IndicatorRelease(hAtr);
   }
 void OnTick() { Step(true); }
-void OnTimer() { Step(false); SendPush(); Status(); }
+void OnTimer() { Step(false); SendPush(); Status(); if(InpRemote) Publish(); }
 void OnTradeTransaction(const MqlTradeTransaction &t, const MqlTradeRequest &r, const MqlTradeResult &x) { if(t.type == TRADE_TRANSACTION_DEAL_ADD) nextScan = 0; }

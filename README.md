@@ -14,5 +14,14 @@ Buys when EMA 9 crosses above EMA 21 on a closed 1-hour candle. Sells when it cr
 |---|---|
 | `bot/` | The MetaTrader 5 bot (MQL5) and its checks |
 | `app/` | The Windows app (C#). `build.sh` builds it, `release.sh` signs and publishes an update |
-| `run/` | Runs the bot on Linux in a container. Set `TG_LOGIN` and `TG_SERVER`, and put the password in `~/demo.pw` |
+| `run/` | Runs the bot on a Linux server, alone or with the web app |
 | `research/` | The backtests |
+
+## On a server
+Needs Docker, about 1 GB of free memory and 4 GB of disk, on an x86 machine. With `TG_REMOTE=1` the bot stops following the gold trend and trades what the web app orders. It still checks every order itself: demo account, loss, spread, margin, daily and total limit.
+
+1. Install MetaTrader 5 from Exness in a Wine folder and put that folder in `run/prefix/`.
+2. `docker build -t trendguard-bot -f run/Dockerfile .`, and build the web app as `trendguard-web`.
+3. Put the settings that `run/compose.yaml` asks for in `run/.env`, then `docker compose -f run/compose.yaml up -d`.
+
+One set of containers trades one account. For another account, use another `.env` file and project name.

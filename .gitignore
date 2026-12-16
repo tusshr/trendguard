@@ -4,3 +4,5 @@ run/screen.png
 research/duka/
 research/hist/
 __pycache__/
+run/prefix/
+run/.env

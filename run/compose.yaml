@@ -1,0 +1,61 @@
+# Everything for one Exness demo account. See README.md, "On a server".
+# A second account: docker compose --env-file second.env -p trendguard-second up -d
+name: trendguard
+
+x-limits: &limits
+  restart: unless-stopped
+  init: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  logging: { driver: local, options: { max-size: 5m, max-file: "3" } }
+
+services:
+  bot:
+    <<: *limits
+    image: trendguard-bot
+    mem_limit: 1500m
+    cpus: 1.5
+    environment:
+      TG_LOGIN: ${TG_LOGIN:?}
+      TG_SERVER: ${TG_SERVER:?}
+      TG_REMOTE: 1
+      TG_PASSWORD_FILE: /run/secrets/password
+    secrets: [password]
+    volumes:
+      - files:/home/mt5/.mt5/drive_c/Program Files/MetaTrader 5 EXNESS/MQL5/Files
+      - state:/home/mt5/.mt5/drive_c/users/mt5/AppData/Roaming/MetaQuotes/Terminal/Common/Files
+
+  web:
+    <<: *limits
+    image: trendguard-web
+    mem_limit: 300m
+    cpus: 0.5
+    read_only: true
+    environment:
+      BOT_DIR: /bot
+      ACCESS_TEAM: ${ACCESS_TEAM:?}
+      ACCESS_AUD: ${ACCESS_AUD:?}
+      PUSH_CONTACT: ${PUSH_CONTACT:?}
+    volumes:
+      - files:/bot
+      - data:/data
+    depends_on: [bot]
+
+  tunnel:
+    <<: *limits
+    image: cloudflare/cloudflared:${CLOUDFLARED_VERSION:?}
+    mem_limit: 150m
+    read_only: true
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?}
+
+secrets:
+  # Readable by user 1000 only: chown 1000 and chmod 400.
+  password:
+    file: ${TG_PASSWORD_PATH:?}
+
+volumes:
+  files:
+  state:
+  data:
