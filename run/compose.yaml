@@ -52,6 +52,8 @@ services:
     command: tunnel --no-autoupdate run
     environment:
       TUNNEL_TOKEN: ${TUNNEL_TOKEN:?}
+      # Requests from Bangladesh got lost on Cloudflare's way to Frankfurt.
+      TUNNEL_REGION: us
 
 secrets:
   # Readable by user 1000 only: chown 1000 and chmod 400.
