@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs TrendGuard on the demo, and starts MT5 again if it ever stops.
+# Runs TrendGuard, and starts MT5 again if it ever stops.
 # TG_REMOTE=1: take the orders of the web app instead of following the gold trend.
 export PATH=/opt/wine/bin:$HOME/w/bin:$PATH WINEDLLOVERRIDES="mscoree=;mshtml=" DISPLAY=:99
 M="$HOME/.mt5/drive_c/Program Files/MetaTrader 5 EXNESS"; cd "$M" || exit 1

@@ -1,5 +1,5 @@
-// TrendGuard: long-only H1 trend follower for gold. DEMO ACCOUNTS ONLY, by design and without an override.
-// With InpRemote the web app decides when to trade (see Remote.mqh); every safety check here still applies.
+// TrendGuard: long-only H1 trend follower for gold. On its own it trades DEMO ACCOUNTS ONLY, without an override.
+// With InpRemote the web app decides when to trade (see Remote.mqh), and real accounts are allowed: the owner picks one there on purpose. Every other safety check still applies.
 // Attach to one gold chart (any timeframe; signals always use H1). Run it on ONE machine per account.
 #property version "2.00"
 #property strict
@@ -76,6 +76,7 @@ long Today() { return (long)(TimeCurrent() / 86400); }           // last quote t
 
 //--- safety gates ---------------------------------------------------------------------------------
 bool Demo() { return tester || AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO; }
+bool Allowed() { return Demo() || InpRemote; }
 string Who()   // server + login as a safe file name; odd characters become ~hex so two servers never share a name
   {
    string a = AccountInfoString(ACCOUNT_SERVER), o = "";
@@ -93,17 +94,17 @@ void Unlock() { if(hLock != INVALID_HANDLE) { FileClose(hLock); hLock = INVALID_
 bool Offline()   // one alert per outage; short drops are normal
   {
    if(offSince == 0) offSince = Now();
-   else if(offSince != 1 && Now() - offSince > STUCK) { offSince = 1; Journal("OFFLINE", "no broker connection for 10 minutes; open trades have only their stop. Check the internet, the login and that the demo has not expired", true); }
+   else if(offSince != 1 && Now() - offSince > STUCK) { offSince = 1; Journal("OFFLINE", "no broker connection for 10 minutes; open trades have only their stop. Check the internet, the login and that the account has not expired", true); }
    return false;
   }
-// True only when connected to the same demo account with state loaded. Account fields are meaningless before login, so nothing is trusted until then.
+// True only when connected to the same allowed account with state loaded. Account fields are meaningless before login, so nothing is trusted until then.
 bool Ready()
   {
    if(tester && ready) return true;
    if(!tester && !TerminalInfoInteger(TERMINAL_CONNECTED)) { upSince = 0; return Offline(); }
    offSince = 0;
    if(!tester && (AccountInfoInteger(ACCOUNT_LOGIN) == 0 || (!ready && !Coherent()))) return false;
-   if(!Demo()) { who = Who(); Status(); Journal("REFUSED", "this is not a demo account"); if(InpPush) SendNotification("TrendGuard refused: not a demo account"); Alert("TrendGuard only runs on demo accounts"); ExpertRemove(); return false; }
+   if(!Allowed()) { who = Who(); Status(); Journal("REFUSED", "this is not a demo account"); if(InpPush) SendNotification("TrendGuard refused: not a demo account"); Alert("TrendGuard only runs on demo accounts"); ExpertRemove(); return false; }
    if(upSince == 0) { upSince = Now(); nextScan = 0; breachSince = 0; sync = WAITING; }
    if(!tester && Now() - upSince < SETTLE) return false;
    if(ready && Who() == who) return true;
@@ -194,7 +195,7 @@ int Working(const bool cancelEntries, int &closing)
 bool UserStop() { return !tester && FileIsExist("TrendGuard.stop"); }   // the desktop app creates this file: close the trade, open no more
 bool CanTrade()
   {
-   return Demo() && TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) && AccountInfoInteger(ACCOUNT_TRADE_ALLOWED) && AccountInfoInteger(ACCOUNT_TRADE_EXPERT);
+   return Allowed() && TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) && AccountInfoInteger(ACCOUNT_TRADE_ALLOWED) && AccountInfoInteger(ACCOUNT_TRADE_EXPERT);
   }
 bool Open()   // inside one of the broker's trading sessions
   {

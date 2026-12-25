@@ -1,4 +1,4 @@
-# Everything for one Exness demo account. See README.md, "On a server".
+# Everything for one Exness account. See README.md, "On a server".
 # A second account: docker compose --env-file second.env -p trendguard-second up -d
 name: trendguard
 
